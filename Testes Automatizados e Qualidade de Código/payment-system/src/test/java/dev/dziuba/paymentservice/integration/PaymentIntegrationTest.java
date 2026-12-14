@@ -1,6 +1,10 @@
 package dev.dziuba.paymentservice.integration;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.dziuba.paymentservice.paymentservice.PaymentServiceApplication;
+import dev.dziuba.paymentservice.paymentservice.dto.PaymentRequest;
+import dev.dziuba.paymentservice.paymentservice.dto.PaymentResponse;
+import dev.dziuba.paymentservice.paymentservice.dto.PaymentUpdateRequest;
 import dev.dziuba.paymentservice.paymentservice.model.Payment;
 import dev.dziuba.paymentservice.paymentservice.model.enums.PaymentSource;
 import dev.dziuba.paymentservice.paymentservice.model.enums.PaymentStatus;
@@ -15,11 +19,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
-import static org.hamcrest.CoreMatchers.is;
-import static org.hamcrest.Matchers.hasSize;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(classes = PaymentServiceApplication.class)
@@ -32,24 +36,29 @@ class PaymentIntegrationTest {
     @Autowired
     private PaymentRepository paymentRepository;
 
+    @Autowired
+    private ObjectMapper mapper;
+
     @Test
     void createPayment() throws Exception {
-        String payload = """
-                    {
-                        "payerId": "f5d19454-ccb0-4de0-be78-b25b8a442464",
-                        "paymentSource": "PIX",
-                        "amount": 100.50
-                    }
-                """;
+        var paymentRequest = PaymentRequest.builder()
+                .payerId(UUID.randomUUID())
+                .paymentSource(PaymentSource.PIX)
+                .amount(new BigDecimal("100.50"))
+                .build();
 
-        mockMvc.perform(MockMvcRequestBuilders.post("/api/payments")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(payload))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.payerId", is("f5d19454-ccb0-4de0-be78-b25b8a442464")))
-                .andExpect(jsonPath("$.paymentSource", is(PaymentSource.PIX.name())))
-                .andExpect(jsonPath("$.amount", is(100.5)))
-                .andExpect(jsonPath("$.status", is(PaymentStatus.PENDING.name())));
+        String responseInJson = mockMvc.perform(MockMvcRequestBuilders.post("/api/payments")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(paymentRequest)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+
+        PaymentResponse paymentResponse = mapper.readValue(responseInJson, PaymentResponse.class);
+        assertThat(paymentResponse).isNotNull();
+        assertThat(paymentResponse.getId()).isNotNull();
+        assertThat(paymentResponse.getPaymentSource()).isEqualTo(paymentRequest.getPaymentSource());
+        assertThat(paymentResponse.getAmount()).isEqualTo(paymentRequest.getAmount());
+        assertThat(paymentResponse.getPayerId()).isEqualTo(paymentRequest.getPayerId());
+        assertThat(paymentResponse.getStatus()).isEqualTo(PaymentStatus.PENDING);
     }
 
     @Test
@@ -62,12 +71,17 @@ class PaymentIntegrationTest {
 
         Payment savedPayment = paymentRepository.save(payment);
 
-        mockMvc.perform(MockMvcRequestBuilders.get("/api/payments/{paymentId}", savedPayment.getId()))
+        String responseInJson = mockMvc.perform(MockMvcRequestBuilders.get("/api/payments/{paymentId}", savedPayment.getId()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.payerId", is(savedPayment.getPayerId().toString())))
-                .andExpect(jsonPath("$.paymentSource", is(savedPayment.getPaymentSource().name())))
-                .andExpect(jsonPath("$.amount", is(savedPayment.getAmount().doubleValue())))
-                .andExpect(jsonPath("$.status", is(savedPayment.getStatus().name())));
+                .andReturn().getResponse().getContentAsString();
+
+        PaymentResponse paymentResponse = mapper.readValue(responseInJson, PaymentResponse.class);
+
+        assertThat(paymentResponse.getId()).isNotNull();
+        assertThat(paymentResponse.getPayerId()).isEqualTo(savedPayment.getPayerId());
+        assertThat(paymentResponse.getStatus()).isEqualTo(savedPayment.getStatus());
+        assertThat(paymentResponse.getAmount()).isEqualTo(savedPayment.getAmount());
+        assertThat(paymentResponse.getPaymentSource()).isEqualTo(savedPayment.getPaymentSource());
     }
 
     @Test
@@ -86,17 +100,22 @@ class PaymentIntegrationTest {
 
         Payment savedPayment = paymentRepository.save(payment);
 
-        mockMvc.perform(MockMvcRequestBuilders.get("/api/payments/payer/{paymentId}", savedPayment.getPayerId()))
+        String responseInJson = mockMvc.perform(MockMvcRequestBuilders.get("/api/payments/payer/{paymentId}", savedPayment.getPayerId()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)))
-                .andExpect(jsonPath("$[0].payerId", is(savedPayment.getPayerId().toString())))
-                .andExpect(jsonPath("$[0].paymentSource", is(savedPayment.getPaymentSource().name())))
-                .andExpect(jsonPath("$[0].amount", is(savedPayment.getAmount().doubleValue())))
-                .andExpect(jsonPath("$[0].status", is(savedPayment.getStatus().name())));
+                .andReturn().getResponse().getContentAsString();
+        List<PaymentResponse> payersPayments = mapper.readValue(responseInJson, mapper.getTypeFactory().constructCollectionType(List.class, PaymentResponse.class));
+
+        assertThat(payersPayments).isNotEmpty();
+        assertThat(payersPayments.size()).isEqualTo(1);
+        assertThat(payersPayments.getFirst().getPayerId()).isEqualTo(savedPayment.getPayerId());
+        assertThat(payersPayments.getFirst().getStatus()).isEqualTo(savedPayment.getStatus());
+        assertThat(payersPayments.getFirst().getAmount()).isEqualTo(savedPayment.getAmount());
+        assertThat(payersPayments.getFirst().getPaymentSource()).isEqualTo(savedPayment.getPaymentSource());
     }
 
     @Test
     void getPayments() throws Exception {
+        List<Payment> paymentRequests = new ArrayList<>();
         UUID payerId = UUID.randomUUID();
         Payment payment = Payment.builder()
                 .payerId(payerId)
@@ -104,7 +123,7 @@ class PaymentIntegrationTest {
                 .status(PaymentStatus.PENDING)
                 .build();
 
-        paymentRepository.save(payment);
+        paymentRequests.add(paymentRepository.save(payment));
 
         payment = Payment.builder()
                 .payerId(payerId)
@@ -112,19 +131,23 @@ class PaymentIntegrationTest {
                 .status(PaymentStatus.PAID)
                 .build();
 
-        paymentRepository.save(payment);
+        paymentRequests.add(paymentRepository.save(payment));
 
-        mockMvc.perform(MockMvcRequestBuilders.get("/api/payments"))
+        String responseInJson = mockMvc.perform(MockMvcRequestBuilders.get("/api/payments"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(2)))
-                .andExpect(jsonPath("$[0].payerId", is(payerId.toString())))
-                .andExpect(jsonPath("$[0].paymentSource", is(PaymentSource.PIX.name())))
-                .andExpect(jsonPath("$[0].amount", is(100.00)))
-                .andExpect(jsonPath("$[0].status", is(PaymentStatus.PENDING.name())))
-                .andExpect(jsonPath("$[1].payerId", is(payerId.toString())))
-                .andExpect(jsonPath("$[1].paymentSource", is(PaymentSource.DEBIT_CARD.name())))
-                .andExpect(jsonPath("$[1].amount", is(150.00)))
-                .andExpect(jsonPath("$[1].status", is(PaymentStatus.PAID.name())));
+                .andReturn().getResponse().getContentAsString();
+
+        List<PaymentResponse> paymentsResponse = mapper.readValue(responseInJson, mapper.getTypeFactory().constructCollectionType(List.class, PaymentResponse.class));
+        assertThat(paymentsResponse).isNotEmpty();
+        assertThat(paymentsResponse.size()).isEqualTo(2);
+        assertThat(paymentsResponse.getFirst().getPayerId()).isEqualTo(paymentRequests.getFirst().getPayerId());
+        assertThat(paymentsResponse.getFirst().getStatus()).isEqualTo(paymentRequests.getFirst().getStatus());
+        assertThat(paymentsResponse.getFirst().getAmount()).isEqualTo(paymentRequests.getFirst().getAmount());
+        assertThat(paymentsResponse.getFirst().getPaymentSource()).isEqualTo(paymentRequests.getFirst().getPaymentSource());
+        assertThat(paymentsResponse.getLast().getPayerId()).isEqualTo(paymentRequests.getLast().getPayerId());
+        assertThat(paymentsResponse.getLast().getStatus()).isEqualTo(paymentRequests.getLast().getStatus());
+        assertThat(paymentsResponse.getLast().getAmount()).isEqualTo(paymentRequests.getLast().getAmount());
+        assertThat(paymentsResponse.getLast().getPaymentSource()).isEqualTo(paymentRequests.getLast().getPaymentSource());
     }
 
     @Test
@@ -137,19 +160,18 @@ class PaymentIntegrationTest {
                 .build();
 
         Payment savedPayment = paymentRepository.save(payment);
-        String payload = """
-                    {
-                        "status": "PAID"
-                    }
-                """;
+        PaymentUpdateRequest updateRequest = PaymentUpdateRequest.builder().status(PaymentStatus.PAID).build();
 
-        mockMvc.perform(MockMvcRequestBuilders.put("/api/payments/{paymentId}", payment.getId()).contentType(MediaType.APPLICATION_JSON)
-                        .content(payload))
+        String responseInJson = mockMvc.perform(MockMvcRequestBuilders.put("/api/payments/{paymentId}", payment.getId()).contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(updateRequest)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.payerId", is(payerId.toString())))
-                .andExpect(jsonPath("$.paymentSource", is(savedPayment.getPaymentSource().name())))
-                .andExpect(jsonPath("$.amount", is(savedPayment.getAmount().doubleValue())))
-                .andExpect(jsonPath("$.status", is(PaymentStatus.PAID.name())));
+                .andReturn().getResponse().getContentAsString();
+
+        PaymentResponse paymentResponse = mapper.readValue(responseInJson, PaymentResponse.class);
+        assertThat(paymentResponse.getPayerId()).isEqualTo(savedPayment.getPayerId());
+        assertThat(paymentResponse.getPaymentSource()).isEqualTo(savedPayment.getPaymentSource());
+        assertThat(paymentResponse.getAmount()).isEqualTo(savedPayment.getAmount());
+        assertThat(paymentResponse.getStatus()).isEqualTo(PaymentStatus.PAID);
     }
 
     @BeforeEach

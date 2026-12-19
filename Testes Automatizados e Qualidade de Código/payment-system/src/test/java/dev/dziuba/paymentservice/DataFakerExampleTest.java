@@ -8,7 +8,7 @@ import java.util.Locale;
 public class DataFakerExampleTest {
     @Test
     void examplesDataFaker() {
-        Faker faker = new Faker(new Locale("pt-BR"));
+        Faker faker = new Faker(Locale.of("pt-BR"));
 
         String name = faker.name().fullName();
         String address = faker.address().fullAddress();
